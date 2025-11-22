@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='utf-8'?>
+<widget id="com.assistant.ben" version="1.0.0" xmlns="http://www.w3.org/ns/widgets" xmlns:cdv="http://cordova.apache.org/ns/1.0">
+  <name>Assistant Ben</name>
+  <description>Always-on assistant listening for "Ben"</description>
+  <author email="dev@example.com">Assistant Ben</author>
+  <content src="index.html" />
+  <access origin="*" />
+
+  <!-- Minimum Android SDK -->
+  <preference name="android-minSdkVersion" value="17" />
+  <preference name="DisallowOverscroll" value="true" />
+
+  <!-- Permissions -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <!-- Local plugin for native hotword + recorder -->
+  <plugin name="cordova-plugin-ben" spec="plugins/cordova-plugin-ben" />
+
+  <platform name="android">
+    <allow-intent href="market:*" />
+  </platform>
+
+</widget>

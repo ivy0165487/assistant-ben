@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plugin id="cordova-plugin-ben" version="1.0.0" xmlns="http://apache.org/cordova/ns/plugins/1.0">
+  <name>BenPlugin</name>
+  <description>Native hotword listener and recorder for Assistant Ben</description>
+
+  <js-module src="www/ben.js" name="Ben">
+    <clobbers target="Ben" />
+  </js-module>
+
+  <platform name="android">
+    <config-file target="res/xml/config.xml" parent="/">
+      <!-- empty placeholder -->
+    </config-file>
+
+    <source-file src="src/android/BenPlugin.java" target-dir="src/org/assistant/ben/plugin" />
+  </platform>
+</plugin>

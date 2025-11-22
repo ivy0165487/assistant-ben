@@ -1,0 +1,21 @@
+{
+  "name": "assistant-ben",
+  "version": "1.0.0",
+  "description": "Assistant Ben Cordova app",
+  "main": "www/index.html",
+  "scripts": {
+    "build-android": "cordova platform add android@10.1.2 --no-fetch || true && cordova build android --release"
+  },
+  "cordova": {
+    "platforms": [
+      "android"
+    ],
+    "plugins": []
+  },
+  "devDependencies": {
+    "cordova": "^11.0.0",
+    "cordova-android": "^10.1.2",
+    "cordova-plugin-ben": "plugins/cordova-plugin-ben"
+  },
+  "dependencies": {}
+}

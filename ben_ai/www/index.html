@@ -1,0 +1,340 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Assistant Ben</title>
+    <style>
+      html,body{height:100%;margin:0;background:#000;color:#0f0;font-family:monospace}
+      #status{padding:12px 16px;font-size:18px;position:fixed;top:0;left:0;right:0;background:transparent}
+      #log{padding:80px 16px 16px 16px;white-space:pre-wrap;font-size:14px}
+      a{color:#0f0}
+    </style>
+  </head>
+  <body>
+    <div id="status">Assistant Ben is listening for “Ben”…</div>
+    <div id="log"></div>
+
+    <script>
+    (function(){
+      // Hardcoded Hugging Face token (as requested)
+      const HF_TOKEN = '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';
+
+      // Supported languages and mapping to TTS codes (facebook/mms-tts)
+      const LANG_MAP = {
+        eng: 'en',
+        rus: 'ru',
+        ukr: 'uk',
+        srp: 'sr',
+        fra: 'fr',
+        ita: 'it'
+      };
+
+      let currentLang = 'eng';
+      const statusEl = document.getElementById('status');
+      const logEl = document.getElementById('log');
+
+      function log(...args){
+        console.log(...args);
+        logEl.textContent += args.join(' ') + '\n';
+      }
+
+      function setStatus(t){ statusEl.textContent = t; }
+
+      // --- If native plugin available, use it for hotword + recording ---
+      let usingNativePlugin = false;
+      function handlePluginMessage(o){
+        try{
+          if(typeof o === 'string') o = JSON.parse(o);
+        }catch(e){ }
+        if(!o || !o.event) return;
+        if(o.event === 'transcript'){
+          log('[native transcript] ' + (o.transcript||'') );
+        } else if(o.event === 'recording'){
+          log('Received native recording (base64) size: ' + ((o.base64||'').length) );
+          // Convert base64 to Blob and send to Whisper
+          const byteChars = atob(o.base64 || '');
+          const byteNumbers = new Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) { byteNumbers[i] = byteChars.charCodeAt(i); }
+          const byteArray = new Uint8Array(byteNumbers);
+          const blob = new Blob([byteArray], { type: o.mime || 'audio/wav' });
+          (async ()=>{
+            try{
+              setStatus('Uploading native audio to Whisper...');
+              const transcription = await sendToWhisper(blob);
+              log('Transcription:', transcription);
+              setStatus('Heard: ' + (transcription||'(no text)'));
+              const cmdHandled = handleVoiceCommands(transcription);
+              if(!cmdHandled){
+                setStatus('Generating response...');
+                const reply = await queryLlama(transcription);
+                log('Llama reply:', reply);
+                setStatus('Speaking answer...');
+                await speakText(reply || 'Sorry, I could not generate a response.');
+                setStatus('Assistant Ben is listening for “Ben”…');
+              }
+            }catch(e){ log('Error processing native recording', e); setStatus('Error: ' + (e && e.message ? e.message : e)); }
+          })();
+        }
+      }
+
+      document.addEventListener('deviceready', function(){
+        if(window.Ben){
+          usingNativePlugin = true;
+          setStatus('Assistant Ben (native) is listening for "Ben"…');
+          // start plugin and listen for events
+          Ben.startListening(function(ev){
+            try{ handlePluginMessage(ev); }catch(e){ log(e); }
+          }, function(err){ log('Ben plugin error', err); });
+          log('Native Ben plugin started');
+        }
+      }, false);
+
+      // If native plugin not present, fallback to Web Speech API
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+      let recog = null;
+      if(!usingNativePlugin){
+        if(SpeechRec){
+          recog = new SpeechRec();
+          recog.continuous = true;
+          recog.interimResults = true;
+          recog.lang = 'en-US'; // primary; we will still check phrases in other languages
+
+          recog.onresult = function(e){
+            const last = e.results.length - 1;
+            let text = e.results[last][0].transcript.trim();
+            if(!text) return;
+            log('[ASR interim] ' + text);
+            const lowered = text.toLowerCase();
+
+            // Detect wake word 'ben' or cyrillic 'бен'
+            if(/\bben\b/i.test(lowered) || /\bбен\b/i.test(lowered)){
+              log('Wake word detected in: ' + text);
+              onWake(text);
+            }
+          };
+
+          recog.onerror = function(err){
+            log('Recognition error', err);
+            // try restart
+            setTimeout(()=>{ try{recog.start();}catch(e){} },1000);
+          };
+
+          recog.onend = function(){
+            // keep it always-on
+            setTimeout(()=>{ try{recog.start();}catch(e){} },200);
+          };
+
+          try{ recog.start(); log('Speech recognition started'); }catch(e){ log('Could not start recognition', e); }
+        } else {
+          log('SpeechRecognition not available in this WebView.');
+          setStatus('SpeechRecognition not available — microphone recording will still work for manual tests.');
+        }
+      }
+
+      // --- Recording 6 seconds after wake word ---
+      let mediaStream = null;
+      async function ensureMic(){
+        if(mediaStream) return mediaStream;
+        try{
+          mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          log('Microphone permission granted');
+          return mediaStream;
+        }catch(e){
+          log('getUserMedia error', e);
+          throw e;
+        }
+      }
+
+      async function onWake(wakeText){
+        setStatus('Wake word heard — recording 6s…');
+        log('onWake triggered with:', wakeText);
+
+        // Stop recognition while recording to avoid conflicts
+        try{ if(recog) recog.abort(); }catch(e){}
+
+        let stream;
+        try{ stream = await ensureMic(); } catch(e){ setStatus('Microphone permission required'); if(recog) recog.start(); return; }
+
+        const options = { mimeType: 'audio/webm' };
+        let recorder;
+        try{
+          recorder = new MediaRecorder(stream, options);
+        }catch(e){
+          try{ recorder = new MediaRecorder(stream); }catch(err){ log('MediaRecorder not supported', err); setStatus('Recording unsupported'); if(recog) recog.start(); return; }
+        }
+
+        let chunks = [];
+        recorder.ondataavailable = (ev)=>{ if(ev.data && ev.data.size) chunks.push(ev.data); };
+        recorder.start();
+        log('Recording started for 6s');
+
+        await new Promise(res => setTimeout(res, 6000));
+        recorder.stop();
+        await new Promise(res => recorder.onstop = res);
+        log('Recording stopped');
+
+        const blob = new Blob(chunks, { type: chunks[0] ? chunks[0].type : 'audio/webm' });
+        // send to Whisper
+        setStatus('Uploading audio to Whisper…');
+        try{
+          const transcription = await sendToWhisper(blob);
+          log('Transcription:', transcription);
+          setStatus('Heard: ' + (transcription||'(no text)'));
+
+          // check for voice commands embedded in transcription
+          const cmdHandled = handleVoiceCommands(transcription);
+          if(!cmdHandled){
+            // send to Llama for response
+            setStatus('Generating response...');
+            const reply = await queryLlama(transcription);
+            log('Llama reply:', reply);
+            setStatus('Speaking answer...');
+            await speakText(reply || 'Sorry, I could not generate a response.');
+            setStatus('Assistant Ben is listening for “Ben”…');
+          }
+        }catch(e){
+          log('Error during voice processing', e);
+          setStatus('Error: ' + (e && e.message ? e.message : e));
+        }
+
+        // resume recognition
+        try{ if(recog) recog.start(); }catch(e){}
+      }
+
+      // --- Send recorded audio to Hugging Face Whisper-large-v3 ---
+      async function sendToWhisper(audioBlob){
+        const url = 'https://api-inference.huggingface.co/models/openai/whisper-large-v3';
+        try{
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Authorization': 'Bearer ' + HF_TOKEN
+            },
+            body: audioBlob
+          });
+          if(!resp.ok){
+            const t = await resp.text();
+            log('Whisper error', resp.status, t);
+            throw new Error('Whisper error: ' + resp.status);
+          }
+
+          const contentType = resp.headers.get('content-type') || '';
+          if(contentType.indexOf('application/json') !== -1){
+            const j = await resp.json();
+            // For whisper, HF may return { text: "..." }
+            if(j && j.text) return j.text;
+            // Or other shapes
+            if(typeof j === 'string') return j;
+            if(Array.isArray(j) && j[0] && j[0].text) return j[0].text;
+            return JSON.stringify(j);
+          } else {
+            const t = await resp.text();
+            return t;
+          }
+        }catch(e){ log('sendToWhisper failed', e); throw e; }
+      }
+
+      // --- Send transcription to Llama (meta-llama/Meta-Llama-3.1-70B-Instruct) ---
+      async function queryLlama(userText){
+        const url = 'https://api-inference.huggingface.co/models/meta-llama/Meta-Llama-3.1-70B-Instruct';
+        // Build prompt to instruct model to reply concisely and in current language
+        const langRemark = {eng:'English', rus:'Russian', ukr:'Ukrainian', srp:'Serbian', fra:'French', ita:'Italian'}[currentLang] || 'English';
+        const prompt = `You are Assistant Ben. Answer the user's query in ${langRemark}. Keep answers concise.\nUser: ${userText}\nAssistant:`;
+        try{
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Authorization': 'Bearer ' + HF_TOKEN,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ inputs: prompt, parameters: { max_new_tokens: 512, temperature: 0.2 } })
+          });
+
+          if(!resp.ok){ const t = await resp.text(); log('Llama error', resp.status, t); throw new Error('Llama error '+resp.status); }
+          const j = await resp.json();
+          // HF often returns [{ generated_text: '...' }]
+          if(Array.isArray(j) && j[0] && j[0].generated_text) return j[0].generated_text.trim();
+          if(j && j.generated_text) return j.generated_text.trim();
+          if(typeof j === 'string') return j;
+          return JSON.stringify(j);
+        }catch(e){ log('queryLlama failed', e); throw e; }
+      }
+
+      // --- TTS via facebook/mms-tts ---
+      async function speakText(text){
+        try{
+          const model = 'facebook/mms-tts';
+          const url = `https://api-inference.huggingface.co/models/${model}`;
+          const ttsLang = LANG_MAP[currentLang] || 'en';
+          const body = { inputs: text, parameters: { language: ttsLang } };
+
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Authorization': 'Bearer ' + HF_TOKEN,
+              'Content-Type': 'application/json',
+              'Accept': 'audio/wav'
+            },
+            body: JSON.stringify(body)
+          });
+
+          if(!resp.ok){ const t = await resp.text(); log('TTS error', resp.status, t); throw new Error('TTS error '+resp.status); }
+
+          const arr = await resp.arrayBuffer();
+          const blob = new Blob([arr], { type: 'audio/wav' });
+          const urlObj = URL.createObjectURL(blob);
+          const audio = new Audio(urlObj);
+          audio.onended = ()=>{ URL.revokeObjectURL(urlObj); };
+          await audio.play();
+          log('Playback started');
+        }catch(e){ log('speakText failed', e); throw e; }
+      }
+
+      // --- Handle voice commands like language switching and YouTube ---
+      function handleVoiceCommands(transcription){
+        if(!transcription) return false;
+        const t = transcription.toLowerCase();
+
+        // Language switch commands (English or Russian phrase)
+        if(/switch to russian|switch to rus/i.test(t) || /переключайся на русск/i.test(t) || /переключись на русск/i.test(t)){
+          currentLang = 'rus';
+          log('Language switched to rus');
+          const confirmation = (currentLang === 'rus') ? 'Переключаюсь на русский.' : 'Switched to Russian.';
+          speakText(confirmation).catch(e=>log(e));
+          return true;
+        }
+
+        // Detect command patterns for play / youtube
+        // Examples: "Ben, play despacito" or "Ben, youtube video about cats"
+        const playMatch = t.match(/ben[,\s]*play\s+(.+)/i) || t.match(/ben[,\s]*youtube\s+(.+)/i);
+        if(playMatch && playMatch[1]){
+          const query = playMatch[1].trim();
+          log('YouTube command:', query);
+          // Try to open youtube app via intent URL, fallback to web
+          const ytIntent = 'vnd.youtube:search?query=' + encodeURIComponent(query);
+          try{
+            window.location.href = ytIntent;
+            setTimeout(()=>{
+              // fallback to web results
+              window.open('https://www.youtube.com/results?search_query=' + encodeURIComponent(query), '_system');
+            }, 500);
+          }catch(e){
+            window.open('https://www.youtube.com/results?search_query=' + encodeURIComponent(query), '_system');
+          }
+          return true;
+        }
+
+        return false;
+      }
+
+      // Safety: keep UI visible for debugging
+      log('Assistant Ben initialized.');
+
+      // Expose small debug control in console
+      window.__assistantBen = { speakText, queryLlama, sendToWhisper };
+
+    })();
+    </script>
+  </body>
+</html>

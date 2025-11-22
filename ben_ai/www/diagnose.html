@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Assistant Ben — Diagnostics</title>
+    <style>body{font-family:monospace;background:#000;color:#0f0;padding:16px}h1{font-size:18px}pre{white-space:pre-wrap}</style>
+  </head>
+  <body>
+    <h1>Assistant Ben — Diagnostics</h1>
+    <div id="ua"></div>
+    <h2>Feature support</h2>
+    <pre id="features">Detecting…</pre>
+    <h2>Microphone / MediaRecorder test</h2>
+    <div>
+      <button id="testRec">Start 2s test recording</button>
+      <div id="recResult"></div>
+    </div>
+    <h2>Web Speech API test</h2>
+    <div id="speechTest"></div>
+    <script>
+    (function(){
+      const ua = navigator.userAgent || 'unknown';
+      document.getElementById('ua').textContent = 'UserAgent: ' + ua;
+
+      const features = {
+        'navigator.mediaDevices': !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+        'MediaRecorder': !!window.MediaRecorder,
+        'AudioContext / webkitAudioContext': !!(window.AudioContext || window.webkitAudioContext),
+        'SpeechRecognition': !!(window.SpeechRecognition || window.webkitSpeechRecognition),
+        'navigator.getUserMedia (legacy)': !!(navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia)
+      };
+
+      let out = '';
+      Object.keys(features).forEach(k => out += k + ': ' + (features[k] ? 'YES' : 'NO') + '\n');
+      out += '\nNote: WebView on very old Android versions typically lacks getUserMedia and SpeechRecognition.\n';
+      document.getElementById('features').textContent = out;
+
+      // Microphone test
+      const btn = document.getElementById('testRec');
+      const recResult = document.getElementById('recResult');
+      btn.onclick = async function(){
+        recResult.textContent = 'Requesting microphone...';
+        try{
+          const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+          recResult.textContent = 'Microphone opened. Trying MediaRecorder...';
+          if(!window.MediaRecorder){ recResult.textContent += '\nMediaRecorder not supported in this WebView.'; s.getTracks().forEach(t=>t.stop()); return; }
+
+          const mr = new MediaRecorder(s);
+          const chunks = [];
+          mr.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+          mr.onstop = async () => {
+            const blob = new Blob(chunks, { type: chunks[0] ? chunks[0].type : 'audio/webm' });
+            recResult.textContent += '\nRecording finished. Size: ' + blob.size + ' bytes';
+            const url = URL.createObjectURL(blob);
+            const au = document.createElement('audio'); au.controls = true; au.src = url; recResult.appendChild(au);
+            s.getTracks().forEach(t=>t.stop());
+          };
+          mr.start();
+          setTimeout(()=>mr.stop(), 2000);
+        }catch(e){ recResult.textContent = 'Microphone test failed: ' + (e && e.message ? e.message : e); }
+      };
+
+      // SpeechRecognition info
+      const sDiv = document.getElementById('speechTest');
+      if(window.SpeechRecognition || window.webkitSpeechRecognition){
+        sDiv.textContent = 'SpeechRecognition present. Try running the main app to test recognition.';
+      } else {
+        sDiv.textContent = 'SpeechRecognition NOT present in this WebView. Wake-word using Web Speech API will not work here.';
+      }
+    })();
+    </script>
+  </body>
+</html>
